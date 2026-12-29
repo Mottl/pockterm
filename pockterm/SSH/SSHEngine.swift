@@ -143,8 +143,17 @@ actor SSHEngine {
     /// Runs one command on a fresh exec channel of the live connection and
     /// returns its merged stdout+stderr. The interactive PTY is not disturbed.
     /// This Citadel release routes stderr into a thrown TTYSTDError instead of
-    /// merging streams, so merge in a remote subshell — the agent wants the
-    /// combined text either way.
+    /// merging streams, so the merge happens on the remote side — the agent
+    /// wants the combined text either way.
+    ///
+    /// The command runs under `/bin/sh -c`, quoted. sshd hands the exec string
+    /// to the user's login shell, and the `( cmd ) 2>&1` grouping used before
+    /// is bash/zsh/sh syntax that fish rejects at parse time, which made every
+    /// exec fail on fish-login hosts — the tmux probe included, so tmux read
+    /// as "not installed". `/bin/sh -c '…' 2>&1` parses from any login shell,
+    /// and the command bodies are written for POSIX sh anyway (see
+    /// MoshBootstrap.command); the tmux probe expands `${SHELL:-sh}` itself
+    /// to still reach the login shell's PATH.
     ///
     /// A non-zero exit is **not** an error here. `executeCommand` throws
     /// `CommandFailed` on any non-zero status and discards everything the
@@ -173,7 +182,7 @@ actor SSHEngine {
 
         do {
             nonisolated(unsafe) let unsafeClient = client
-            for try await chunk in try await unsafeClient.executeCommandStream("( \(command) ) 2>&1") {
+            for try await chunk in try await unsafeClient.executeCommandStream("/bin/sh -c \(Self.shQuote(command)) 2>&1") {
                 switch chunk {
                 case .stdout(let buffer), .stderr(let buffer): append(buffer)
                 }
@@ -190,6 +199,12 @@ actor SSHEngine {
             text += "\n[exit status \(exitCode)]"
         }
         return text
+    }
+
+    /// Single-quote a string for /bin/sh: wrap in '…', turn each embedded '
+    /// into '\''. Same rule as Reconnect.shellQuote.
+    private static func shQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
     /// Whether the connection still answers, checked by running `true` on a
