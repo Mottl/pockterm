@@ -26,7 +26,7 @@ final class SessionToolExecutor: AgentToolExecuting {
             switch call.name {
             case "run_command":
                 guard let command = args["command"] as? String else { return "error: missing 'command'" }
-                let output = try await session.engine.exec(command)
+                let output = try await session.engine.exec(command, inLoginShell: true)
                 return Self.truncate(output.isEmpty ? "(no output)" : output)
             case "read_file":
                 guard let path = args["path"] as? String else { return "error: missing 'path'" }

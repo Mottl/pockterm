@@ -101,8 +101,17 @@ enum Reconnect {
         !hasSessionOutput.contains("[exit status")
     }
 
-    static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    /// One shell word that reads the same in fish and in every sh-like shell.
+    /// The usual `'\''` doesn't: fish treats `\'` and `\\` as escapes inside
+    /// single quotes. So an apostrophe or a backslash goes in double quotes.
+    nonisolated static func shellQuote(_ s: String) -> String {
+        "'" + s.map { c in
+            switch c {
+            case "'": #"'"'"'"#
+            case "\\": #"'"\\"'"#
+            default: String(c)
+            }
+        }.joined() + "'"
     }
 
     /// What to do once the shell has ended.

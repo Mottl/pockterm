@@ -13,6 +13,9 @@
 # session "pockterm" that Reopen in tmux creates lives on a separate tmux
 # server and never lands in one you are already running.
 #
+# LOGIN_SHELL=/opt/homebrew/bin/fish ... start   # act as if that were your
+# login shell: commands go to it the way sshd hands them over, `$SHELL -c`.
+#
 # To drop a session from the server side, the way a reboot or a dead network
 # does, kill its sshd process: from inside the session, `kill -9 $PPID`.
 set -euo pipefail
@@ -41,6 +44,12 @@ start)
         echo "SetEnv TMUX_TMPDIR=$DIR"
         # What macOS's own sshd accepts, so the app's LC_POCKTERM tag arrives.
         echo "AcceptEnv LANG LC_*"
+        if [[ -n "${LOGIN_SHELL:-}" ]]; then
+            printf '#!/bin/sh\nSHELL=%s; export SHELL\n[ -n "$SSH_ORIGINAL_COMMAND" ] && exec "$SHELL" -c "$SSH_ORIGINAL_COMMAND"\nexec "$SHELL" -l\n' \
+                "$LOGIN_SHELL" > "$DIR/login-shell"
+            chmod 700 "$DIR/login-shell"
+            echo "ForceCommand exec $DIR/login-shell"
+        fi
         echo "PidFile $DIR/sshd.pid"
     } > "$DIR/sshd_config"
     "$0" stop >/dev/null 2>&1 || true
@@ -59,5 +68,5 @@ stop)
     tmux -S "$DIR/tmux-$(id -u)/default" kill-server 2>/dev/null || true
     ;;
 *)
-    sed -n 2,17p "$0"; exit 2 ;;
+    sed -n 2,20p "$0"; exit 2 ;;
 esac

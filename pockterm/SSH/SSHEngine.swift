@@ -143,8 +143,14 @@ actor SSHEngine {
     /// Runs one command on a fresh exec channel of the live connection and
     /// returns its merged stdout+stderr. The interactive PTY is not disturbed.
     /// This Citadel release routes stderr into a thrown TTYSTDError instead of
-    /// merging streams, so merge in a remote subshell — the agent wants the
-    /// combined text either way.
+    /// merging streams, so the merge happens on the remote side — the agent
+    /// wants the combined text either way.
+    ///
+    /// sshd hands the exec string to the user's login shell, which may be fish
+    /// and reject POSIX syntax, so what is sent is only `/bin/sh -c '…' 2>&1`:
+    /// that parses in fish and in every sh-like shell. The command itself is
+    /// then POSIX sh, or the login shell's own language with `inLoginShell`,
+    /// for commands the app didn't write.
     ///
     /// A non-zero exit is **not** an error here. `executeCommand` throws
     /// `CommandFailed` on any non-zero status and discards everything the
@@ -156,7 +162,8 @@ actor SSHEngine {
     /// Oversized output is truncated for the same reason: `maxResponseSize`
     /// throws `commandOutputTooLarge` mid-stream and drops the whole response,
     /// so a command that prints a lot returns nothing at all.
-    func exec(_ command: String, maxOutputBytes: Int = 64 * 1024) async throws -> String {
+    func exec(_ command: String, inLoginShell: Bool = false,
+              maxOutputBytes: Int = 64 * 1024) async throws -> String {
         guard let client else { throw SSHEngineError.notConnected }
 
         var out = [UInt8]()
@@ -173,7 +180,8 @@ actor SSHEngine {
 
         do {
             nonisolated(unsafe) let unsafeClient = client
-            for try await chunk in try await unsafeClient.executeCommandStream("( \(command) ) 2>&1") {
+            for try await chunk in try await unsafeClient.executeCommandStream(
+                Self.wrapped(command, inLoginShell: inLoginShell)) {
                 switch chunk {
                 case .stdout(let buffer), .stderr(let buffer): append(buffer)
                 }
@@ -190,6 +198,13 @@ actor SSHEngine {
             text += "\n[exit status \(exitCode)]"
         }
         return text
+    }
+
+    /// The string sent to sshd for `command`. See `exec`.
+    static func wrapped(_ command: String, inLoginShell: Bool) -> String {
+        let script = inLoginShell
+            ? #""${SHELL:-/bin/sh}" -c "# + Reconnect.shellQuote(command) : command
+        return "/bin/sh -c \(Reconnect.shellQuote(script)) 2>&1"
     }
 
     /// Whether the connection still answers, checked by running `true` on a
