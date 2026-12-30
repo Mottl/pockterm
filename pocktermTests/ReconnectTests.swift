@@ -85,7 +85,7 @@ func aSessionAlreadyGoingDownIsLeftAlone(end: ShellEnd) {
 @Test func attachCommandNamesTheServerAndMatchesTheNameExactly() {
     #expect(Reconnect.attachCommand(session: .init(socket: nil, name: "0")) == "tmux attach -t '=0'")
     #expect(Reconnect.attachCommand(session: .init(socket: "/tmp/tmux-501/bk", name: "it's mine"))
-            == #"tmux -S '/tmp/tmux-501/bk' attach -t '=it'\''s mine'"#)
+            == #"tmux -S '/tmp/tmux-501/bk' attach -t '=it'"'"'s mine'"#)
 }
 
 @Test func hasSessionAsksTheRightServerForTheExactName() {
@@ -95,4 +95,16 @@ func aSessionAlreadyGoingDownIsLeftAlone(end: ShellEnd) {
             == "'/usr/bin/tmux' -S '/tmp/tmux-501/bk' has-session -t '=0'")
     #expect(Reconnect.sessionExists(hasSessionOutput: ""))
     #expect(!Reconnect.sessionExists(hasSessionOutput: "can't find session: 0\n[exit status 1]"))
+}
+
+@Test func quotingAvoidsWhatFishReadsDifferently() {
+    #expect(Reconnect.shellQuote("a b $x") == "'a b $x'")
+    #expect(Reconnect.shellQuote("it's") == #"'it'"'"'s'"#)
+    #expect(Reconnect.shellQuote(#"a\n"#) == #"'a'"\\"'n'"#)
+}
+
+@Test func execSendsOnlyWhatEveryLoginShellParses() {
+    #expect(SSHEngine.wrapped("true", inLoginShell: false) == "/bin/sh -c 'true' 2>&1")
+    #expect(SSHEngine.wrapped("ls", inLoginShell: true)
+            == #"/bin/sh -c '"${SHELL:-/bin/sh}" -c '"'"'ls'"'"'' 2>&1"#)
 }

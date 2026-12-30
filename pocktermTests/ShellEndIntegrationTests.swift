@@ -22,13 +22,21 @@ private func testCredentials() -> SSHCredentials? {
                           auth: .openSSHKey(pem: pem, passphrase: nil))
 }
 
+/// Stands in for the terminal, which these tests don't have: fish asks what it
+/// is talking to and holds its prompt for 10 s when nothing answers.
+private func answerQueries(in bytes: [UInt8], _ engine: SSHEngine) async {
+    let text = String(decoding: bytes, as: UTF8.self)
+    if text.contains("\u{1B}[6n") { await engine.send(Array("\u{1B}[1;1R".utf8)) }
+    if text.contains("\u{1B}[0c") { await engine.send(Array("\u{1B}[?62c".utf8)) }
+}
+
 private func runShell(sending command: String) async throws -> (ShellEnd?, String) {
     let creds = try #require(testCredentials())
     let engine = SSHEngine()
     let box = ShellEndBox()
     try await engine.connect(creds) { _ in true }
     try await engine.openShell(cols: 80, rows: 24,
-                               onOutput: { bytes in Task { await box.append(bytes) } },
+                               onOutput: { bytes in Task { await box.append(bytes); await answerQueries(in: bytes, engine) } },
                                onClose: { end in Task { await box.set(end) } })
     try await Task.sleep(for: .milliseconds(800))
     await engine.send(Array(command.utf8))
@@ -49,9 +57,9 @@ private func runShell(sending command: String) async throws -> (ShellEnd?, Strin
 
 @Test func killingTheServerSideDropsTheConnection() async throws {
     guard sshReachable(host: "127.0.0.1", port: 2223), testCredentials() != nil else { return }
-    // The shell's parent is this connection's sshd process: killing it is a
+    // Through sh, since fish has no $PPID. The shell's parent is this connection's sshd process: killing it is a
     // server-side drop, the same as the server going away.
-    let (end, output) = try await runShell(sending: "kill -9 $PPID\n")
+    let (end, output) = try await runShell(sending: "sh -c 'kill -9 $(ps -o ppid= -p $PPID)'\n")
     #expect(end == .connectionLost, "output: \(output.suffix(80).debugDescription)")
 }
 
@@ -68,7 +76,7 @@ func trackCommandFindsTheTmuxSessionAttachedByHand(server: String?) async throws
     let tag = UUID().uuidString
     try await engine.connect(creds) { _ in true }
     try await engine.openShell(cols: 80, rows: 24, environment: [Reconnect.tagName: tag],
-                               onOutput: { bytes in Task { await box.append(bytes) } },
+                               onOutput: { bytes in Task { await box.append(bytes); await answerQueries(in: bytes, engine) } },
                                onClose: { end in Task { await box.set(end) } })
     let path = try #require(Reconnect.tmuxPath(probeOutput: try await engine.exec(Reconnect.tmuxProbeCommand)))
     let name = "it's mine \(Int.random(in: 1000...9999))"
@@ -100,4 +108,27 @@ func trackCommandFindsTheTmuxSessionAttachedByHand(server: String?) async throws
             "socket \(session.socket ?? "nil")")
     #expect(existedBefore && !existedAfter && !prefixMatched)
     #expect(stranger == nil)
+}
+
+/// Commands arrive unchanged whatever the login shell is. Run it against fish
+/// too: `LOGIN_SHELL=/opt/homebrew/bin/fish scripts/reconnect-test-sshd start`.
+@Test func execRunsTheSameUnderAnyLoginShell() async throws {
+    guard sshReachable(host: "127.0.0.1", port: 2223), let creds = testCredentials() else { return }
+    let engine = SSHEngine()
+    try await engine.connect(creds) { _ in true }
+    let quoted = try await engine.exec(#"printf '%s|' 'a\b' "it's" '$HOME'; printf 'x\ny'"#)
+    let failed = try await engine.exec("echo out; echo err >&2; exit 3")
+    let shell = try await engine.exec(#"basename "$SHELL""#).trimmingCharacters(in: .whitespacesAndNewlines)
+    // Syntax only the login shell itself understands, not /bin/sh as dash.
+    let own = shell == "fish" ? #"string upper 'a\\b'; echo "it's""# : #"[[ ab == a* ]] && echo 'A\B'; echo "it's""#
+    let login = try await engine.exec(own, inLoginShell: true)
+    let loginFailed = try await engine.exec("exit 4", inLoginShell: true)
+    let mosh = try await engine.exec(MoshBootstrap.command(locale: "x", idleTimeout: 5))
+    await engine.disconnect()
+    print("exec test ran with login shell: \(shell)")
+    #expect(quoted == "a\\b|it's|$HOME|x\ny")
+    #expect(failed == "out\nerr\n\n[exit status 3]")
+    #expect(login == "A\\B\nit's\n", "\(shell)")
+    #expect(loginFailed == "\n[exit status 4]")
+    #expect(mosh.contains(MoshBootstrap.notFoundMarker) || mosh.lowercased().contains("mosh"), "\(mosh)")
 }
